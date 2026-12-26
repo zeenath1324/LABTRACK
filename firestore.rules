@@ -1,0 +1,634 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Read-only startup connection probe (no PII)
+    match /test/connection {
+      allow get: if true;
+      allow write: if false;
+    }
+
+    // =============================
+    // Global Hardened Helpers
+    // =============================
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isBootstrappedAdmin() {
+      return isVerified() && request.auth.token.email == 'zeenathnisha2411@gmail.com';
+    }
+
+    function userDocPath(uid) {
+      return /databases/$(database)/documents/users/$(uid);
+    }
+
+    function hasUserDoc() {
+      return isSignedIn() && exists(userDocPath(request.auth.uid));
+    }
+
+    function currentUserRole() {
+      return hasUserDoc() ? get(userDocPath(request.auth.uid)).data.role : '';
+    }
+
+    function currentUserActive() {
+      return hasUserDoc() ? get(userDocPath(request.auth.uid)).data.status == 'active' : false;
+    }
+
+    function isAdmin() {
+      return isBootstrappedAdmin() || (isVerified() && currentUserRole() == 'admin' && currentUserActive());
+    }
+
+    function isStaff() {
+      return isAdmin() || (isVerified() && currentUserRole() == 'staff' && currentUserActive());
+    }
+
+    function isOptStr(data, key, maxLen) {
+      return !(key in data) || (data[key] is string && data[key].size() <= maxLen);
+    }
+
+    function isOptBool(data, key) {
+      return !(key in data) || (data[key] is bool);
+    }
+
+    function isOptTime(data, key) {
+      return !(key in data) || (data[key] is timestamp);
+    }
+
+    // =============================
+    // Entity Validation Blueprints
+    // =============================
+    function isValidUser(data) {
+      return data.keys().hasAll(['uid', 'email', 'displayName', 'role', 'status', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly([
+          'uid', 'email', 'displayName', 'role', 'status', 'department',
+          'photoUrl', 'studentRefId', 'staffRefId', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.uid)
+        && data.email is string && data.email.size() >= 3 && data.email.size() <= 160
+        && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 120
+        && data.role in ['admin', 'staff', 'student']
+        && data.status in ['active', 'inactive']
+        && isOptStr(data, 'department', 100)
+        && isOptStr(data, 'photoUrl', 500)
+        && isOptStr(data, 'studentRefId', 128)
+        && isOptStr(data, 'staffRefId', 128)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidStudent(data) {
+      return data.keys().hasAll(['id', 'studentCode', 'name', 'email', 'department', 'year', 'section', 'status', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly([
+          'id', 'studentCode', 'name', 'email', 'phone', 'department', 'year', 'section',
+          'photoUrl', 'rfidCardId', 'status', 'linkedUid', 'isDemo', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.id)
+        && data.studentCode is string && data.studentCode.size() >= 2 && data.studentCode.size() <= 40 && data.studentCode.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.name is string && data.name.size() >= 2 && data.name.size() <= 120
+        && data.email is string && data.email.size() >= 3 && data.email.size() <= 160
+        && isOptStr(data, 'phone', 40)
+        && data.department is string && data.department.size() >= 2 && data.department.size() <= 100
+        && data.year is string && data.year.size() >= 1 && data.year.size() <= 20
+        && data.section is string && data.section.size() >= 1 && data.section.size() <= 20
+        && isOptStr(data, 'photoUrl', 500)
+        && isOptStr(data, 'rfidCardId', 64)
+        && data.status in ['active', 'inactive']
+        && isOptStr(data, 'linkedUid', 128)
+        && isOptBool(data, 'isDemo')
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidStaff(data) {
+      return data.keys().hasAll(['id', 'staffCode', 'name', 'email', 'department', 'designation', 'permissions', 'status', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly([
+          'id', 'staffCode', 'name', 'email', 'phone', 'department', 'designation',
+          'photoUrl', 'rfidCardId', 'permissions', 'status', 'linkedUid', 'isDemo', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.id)
+        && data.staffCode is string && data.staffCode.size() >= 2 && data.staffCode.size() <= 40 && data.staffCode.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.name is string && data.name.size() >= 2 && data.name.size() <= 120
+        && data.email is string && data.email.size() >= 3 && data.email.size() <= 160
+        && isOptStr(data, 'phone', 40)
+        && data.department is string && data.department.size() >= 2 && data.department.size() <= 100
+        && data.designation is string && data.designation.size() >= 2 && data.designation.size() <= 80
+        && isOptStr(data, 'photoUrl', 500)
+        && isOptStr(data, 'rfidCardId', 64)
+        && data.permissions is list && data.permissions.size() <= 12
+        && (data.permissions.size() == 0 || data.permissions[0] is string)
+        && data.status in ['active', 'inactive']
+        && isOptStr(data, 'linkedUid', 128)
+        && isOptBool(data, 'isDemo')
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidRfidCard(data) {
+      return data.keys().hasAll(['cardId', 'uidTag', 'ownerType', 'status', 'scanCount', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly([
+          'cardId', 'uidTag', 'ownerType', 'ownerId', 'ownerCode', 'ownerName',
+          'department', 'linkedUid', 'status', 'scanCount', 'lastScanAt', 'notes',
+          'isDemo', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.cardId)
+        && isValidId(data.uidTag)
+        && data.ownerType in ['student', 'staff', 'unassigned']
+        && isOptStr(data, 'ownerId', 128)
+        && isOptStr(data, 'ownerCode', 40)
+        && isOptStr(data, 'ownerName', 120)
+        && isOptStr(data, 'department', 100)
+        && isOptStr(data, 'linkedUid', 128)
+        && data.status in ['active', 'blocked', 'unassigned']
+        && data.scanCount is int && data.scanCount >= 0 && data.scanCount <= 10000000
+        && isOptTime(data, 'lastScanAt')
+        && isOptStr(data, 'notes', 300)
+        && isOptBool(data, 'isDemo')
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidAttendance(data) {
+      return data.keys().hasAll(['id', 'dateKey', 'personType', 'personId', 'personName', 'department', 'status', 'source', 'recordedBy', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly([
+          'id', 'dateKey', 'personType', 'personId', 'personCode', 'personName',
+          'department', 'rfidCardId', 'linkedUid', 'checkInTime', 'checkOutTime',
+          'status', 'source', 'notes', 'recordedBy', 'isDemo', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.id)
+        && data.dateKey is string && data.dateKey.size() == 10 && data.dateKey.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$')
+        && data.personType in ['student', 'staff']
+        && isValidId(data.personId)
+        && isOptStr(data, 'personCode', 40)
+        && data.personName is string && data.personName.size() >= 1 && data.personName.size() <= 120
+        && data.department is string && data.department.size() >= 1 && data.department.size() <= 100
+        && isOptStr(data, 'rfidCardId', 64)
+        && isOptStr(data, 'linkedUid', 128)
+        && isOptStr(data, 'checkInTime', 32)
+        && isOptStr(data, 'checkOutTime', 32)
+        && data.status in ['present', 'late', 'absent', 'checked_out']
+        && data.source in ['rfid_sim', 'manual', 'finalized']
+        && isOptStr(data, 'notes', 300)
+        && data.recordedBy is string && data.recordedBy.size() >= 1 && data.recordedBy.size() <= 128
+        && isOptBool(data, 'isDemo')
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidEquipment(data) {
+      return data.keys().hasAll(['id', 'assetCode', 'name', 'category', 'totalQty', 'availableQty', 'borrowedQty', 'damagedQty', 'maintenanceStatus', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly([
+          'id', 'assetCode', 'name', 'category', 'description', 'location', 'imageUrl',
+          'totalQty', 'availableQty', 'borrowedQty', 'damagedQty', 'maintenanceStatus',
+          'isDemo', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.id)
+        && data.assetCode is string && data.assetCode.size() >= 2 && data.assetCode.size() <= 40 && data.assetCode.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.name is string && data.name.size() >= 2 && data.name.size() <= 120
+        && data.category is string && data.category.size() >= 2 && data.category.size() <= 60
+        && isOptStr(data, 'description', 500)
+        && isOptStr(data, 'location', 100)
+        && isOptStr(data, 'imageUrl', 500)
+        && data.totalQty is int && data.totalQty >= 0 && data.totalQty <= 100000
+        && data.availableQty is int && data.availableQty >= 0 && data.availableQty <= 100000
+        && data.borrowedQty is int && data.borrowedQty >= 0 && data.borrowedQty <= 100000
+        && data.damagedQty is int && data.damagedQty >= 0 && data.damagedQty <= 100000
+        && (data.availableQty + data.borrowedQty + data.damagedQty) <= data.totalQty
+        && data.maintenanceStatus in ['operational', 'maintenance', 'retired']
+        && isOptBool(data, 'isDemo')
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidTransaction(data) {
+      return data.keys().hasAll([
+          'id', 'txCode', 'equipmentId', 'equipmentName', 'studentId', 'studentName',
+          'quantity', 'returnedQty', 'damagedOnReturnQty', 'expectedReturnDate',
+          'status', 'createdBy', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'txCode', 'equipmentId', 'equipmentName', 'equipmentCategory',
+          'studentId', 'studentCode', 'studentName', 'department', 'rfidCardId',
+          'linkedUid', 'quantity', 'returnedQty', 'damagedOnReturnQty',
+          'expectedReturnDate', 'returnCondition', 'status', 'notes', 'approvedBy',
+          'createdBy', 'isDemo', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.id)
+        && data.txCode is string && data.txCode.size() >= 2 && data.txCode.size() <= 40
+        && isValidId(data.equipmentId)
+        && data.equipmentName is string && data.equipmentName.size() >= 1 && data.equipmentName.size() <= 120
+        && isOptStr(data, 'equipmentCategory', 60)
+        && data.studentId is string && data.studentId.size() >= 1 && data.studentId.size() <= 128
+        && isOptStr(data, 'studentCode', 40)
+        && data.studentName is string && data.studentName.size() >= 1 && data.studentName.size() <= 120
+        && isOptStr(data, 'department', 100)
+        && isOptStr(data, 'rfidCardId', 64)
+        && isOptStr(data, 'linkedUid', 128)
+        && data.quantity is int && data.quantity >= 1 && data.quantity <= 1000
+        && data.returnedQty is int && data.returnedQty >= 0 && data.returnedQty <= data.quantity
+        && data.damagedOnReturnQty is int && data.damagedOnReturnQty >= 0 && data.damagedOnReturnQty <= data.quantity
+        && data.expectedReturnDate is string && data.expectedReturnDate.size() >= 8 && data.expectedReturnDate.size() <= 20
+        && (!('returnCondition' in data) || data.returnCondition in ['none', 'good', 'minor_wear', 'damaged'])
+        && data.status in ['pending', 'approved', 'issued', 'partial_return', 'returned', 'rejected', 'overdue']
+        && isOptStr(data, 'notes', 400)
+        && isOptStr(data, 'approvedBy', 128)
+        && data.createdBy is string && data.createdBy.size() >= 1 && data.createdBy.size() <= 128
+        && isOptBool(data, 'isDemo')
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidNotification(data) {
+      return data.keys().hasAll(['id', 'type', 'title', 'message', 'targetRole', 'read', 'createdAt'])
+        && data.keys().hasOnly(['id', 'type', 'title', 'message', 'targetRole', 'targetUid', 'read', 'isDemo', 'createdAt'])
+        && isValidId(data.id)
+        && data.type in ['rfid_scan', 'attendance', 'equipment_request', 'approval', 'return', 'overdue', 'system']
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 120
+        && data.message is string && data.message.size() >= 1 && data.message.size() <= 400
+        && data.targetRole in ['admin', 'staff', 'student', 'all']
+        && isOptStr(data, 'targetUid', 128)
+        && data.read is bool
+        && isOptBool(data, 'isDemo')
+        && data.createdAt is timestamp;
+    }
+
+    function isValidActivityLog(data) {
+      return data.keys().hasAll(['id', 'action', 'actorUid', 'actorName', 'actorRole', 'entityType', 'summary', 'severity', 'createdAt'])
+        && data.keys().hasOnly([
+          'id', 'action', 'actorUid', 'actorName', 'actorRole', 'entityType',
+          'entityId', 'summary', 'severity', 'isDemo', 'createdAt'
+        ])
+        && isValidId(data.id)
+        && data.action is string && data.action.size() >= 1 && data.action.size() <= 80
+        && isValidId(data.actorUid)
+        && data.actorName is string && data.actorName.size() >= 1 && data.actorName.size() <= 120
+        && data.actorRole in ['admin', 'staff', 'student']
+        && data.entityType is string && data.entityType.size() >= 1 && data.entityType.size() <= 60
+        && isOptStr(data, 'entityId', 128)
+        && data.summary is string && data.summary.size() >= 1 && data.summary.size() <= 300
+        && data.severity in ['info', 'success', 'warning', 'error']
+        && isOptBool(data, 'isDemo')
+        && data.createdAt is timestamp;
+    }
+
+    function isValidSettings(data) {
+      return data.keys().hasAll(['labName', 'attendanceCutoffTime', 'defaultBorrowDays', 'maxBorrowQty', 'demoSeeded', 'updatedAt'])
+        && data.keys().hasOnly(['labName', 'attendanceCutoffTime', 'defaultBorrowDays', 'maxBorrowQty', 'demoSeeded', 'updatedBy', 'updatedAt'])
+        && data.labName is string && data.labName.size() >= 2 && data.labName.size() <= 120
+        && data.attendanceCutoffTime is string && data.attendanceCutoffTime.size() >= 4 && data.attendanceCutoffTime.size() <= 16
+        && data.defaultBorrowDays is int && data.defaultBorrowDays >= 1 && data.defaultBorrowDays <= 90
+        && data.maxBorrowQty is int && data.maxBorrowQty >= 1 && data.maxBorrowQty <= 50
+        && data.demoSeeded is bool
+        && isOptStr(data, 'updatedBy', 128)
+        && data.updatedAt is timestamp;
+    }
+
+    // =============================
+    // 1. Users Collection
+    // =============================
+    match /users/{userId} {
+      allow get: if isValidId(userId) && (isSignedIn() && (request.auth.uid == userId || isAdmin() || isStaff()));
+      allow list: if isAdmin() || isStaff() || (isSignedIn() && resource.data.uid == request.auth.uid);
+
+      allow create: if isValidId(userId)
+        && isVerified()
+        && isValidUser(incoming())
+        && incoming().uid == userId
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin()
+          || (
+            request.auth.uid == userId
+            && incoming().email == request.auth.token.email
+            && incoming().role == 'student'
+            && incoming().status == 'active'
+          )
+          || (
+            isBootstrappedAdmin()
+            && request.auth.uid == userId
+            && incoming().role == 'admin'
+          )
+        );
+
+      allow update: if isValidId(userId)
+        && isVerified()
+        && isValidUser(incoming())
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin()
+          || (
+            request.auth.uid == userId
+            && incoming().role == existing().role
+            && incoming().status == existing().status
+            && incoming().email == existing().email
+            && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'photoUrl', 'department', 'updatedAt'])
+          )
+        );
+
+      allow delete: if isValidId(userId) && isAdmin() && userId != request.auth.uid;
+    }
+
+    // =============================
+    // 2. Students Collection
+    // =============================
+    match /students/{studentId} {
+      allow get: if isValidId(studentId) && (isAdmin() || isStaff() || (isSignedIn() && resource.data.linkedUid == request.auth.uid));
+      allow list: if isAdmin() || isStaff() || (isSignedIn() && resource.data.linkedUid == request.auth.uid);
+
+      allow create: if isValidId(studentId)
+        && isStaff()
+        && isValidStudent(incoming())
+        && incoming().id == studentId
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isValidId(studentId)
+        && isStaff()
+        && isValidStudent(incoming())
+        && incoming().id == existing().id
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'studentCode', 'name', 'email', 'phone', 'department', 'year', 'section',
+          'photoUrl', 'rfidCardId', 'status', 'linkedUid', 'updatedAt'
+        ]);
+
+      allow delete: if isValidId(studentId) && isAdmin();
+    }
+
+    // =============================
+    // 3. Staff Collection
+    // =============================
+    match /staff/{staffId} {
+      allow get: if isValidId(staffId) && (isAdmin() || isStaff() || (isSignedIn() && resource.data.linkedUid == request.auth.uid));
+      allow list: if isAdmin() || isStaff() || (isSignedIn() && resource.data.linkedUid == request.auth.uid);
+
+      allow create: if isValidId(staffId)
+        && isAdmin()
+        && isValidStaff(incoming())
+        && incoming().id == staffId
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isValidId(staffId)
+        && isAdmin()
+        && isValidStaff(incoming())
+        && incoming().id == existing().id
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'staffCode', 'name', 'email', 'phone', 'department', 'designation',
+          'photoUrl', 'rfidCardId', 'permissions', 'status', 'linkedUid', 'updatedAt'
+        ]);
+
+      allow delete: if isValidId(staffId) && isAdmin();
+    }
+
+    // =============================
+    // 4. RFID Cards Collection
+    // =============================
+    match /rfidCards/{cardId} {
+      allow get: if isValidId(cardId) && (isAdmin() || isStaff() || (isSignedIn() && resource.data.linkedUid == request.auth.uid));
+      allow list: if isAdmin() || isStaff() || (isSignedIn() && resource.data.linkedUid == request.auth.uid);
+
+      allow create: if isValidId(cardId)
+        && isStaff()
+        && isValidRfidCard(incoming())
+        && incoming().cardId == cardId
+        && incoming().uidTag == cardId
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isValidId(cardId)
+        && isStaff()
+        && isValidRfidCard(incoming())
+        && incoming().cardId == existing().cardId
+        && incoming().uidTag == existing().uidTag
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin()
+          || incoming().diff(existing()).affectedKeys().hasOnly([
+            'ownerType', 'ownerId', 'ownerCode', 'ownerName', 'department',
+            'linkedUid', 'status', 'scanCount', 'lastScanAt', 'notes', 'updatedAt'
+          ])
+        );
+
+      allow delete: if isValidId(cardId) && isAdmin();
+    }
+
+    // =============================
+    // 5. Attendance Collection
+    // =============================
+    match /attendance/{recordId} {
+      allow get: if isValidId(recordId) && (isAdmin() || isStaff() || (isSignedIn() && resource.data.linkedUid == request.auth.uid));
+      allow list: if isAdmin() || isStaff() || (isSignedIn() && resource.data.linkedUid == request.auth.uid);
+
+      allow create: if isValidId(recordId)
+        && isStaff()
+        && isValidAttendance(incoming())
+        && incoming().id == recordId
+        && incoming().recordedBy == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isValidId(recordId)
+        && isStaff()
+        && isValidAttendance(incoming())
+        && incoming().id == existing().id
+        && incoming().dateKey == existing().dateKey
+        && incoming().personId == existing().personId
+        && incoming().personType == existing().personType
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin()
+          || incoming().diff(existing()).affectedKeys().hasOnly([
+            'checkOutTime', 'status', 'notes', 'source', 'recordedBy', 'updatedAt'
+          ])
+        );
+
+      allow delete: if isValidId(recordId) && isAdmin();
+    }
+
+    // =============================
+    // 6. Equipment Inventory
+    // =============================
+    match /equipment/{equipmentId} {
+      allow get: if isValidId(equipmentId) && isSignedIn();
+      allow list: if isAdmin() || isStaff() || (isSignedIn() && resource.data.maintenanceStatus in ['operational', 'maintenance', 'retired']);
+
+      allow create: if isValidId(equipmentId)
+        && isStaff()
+        && isValidEquipment(incoming())
+        && incoming().id == equipmentId
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isValidId(equipmentId)
+        && isStaff()
+        && isValidEquipment(incoming())
+        && incoming().id == existing().id
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'assetCode', 'name', 'category', 'description', 'location', 'imageUrl',
+          'totalQty', 'availableQty', 'borrowedQty', 'damagedQty', 'maintenanceStatus', 'updatedAt'
+        ]);
+
+      allow delete: if isValidId(equipmentId) && isAdmin();
+    }
+
+    // =============================
+    // 7. Equipment Transactions
+    // =============================
+    match /transactions/{txId} {
+      allow get: if isValidId(txId) && (isAdmin() || isStaff() || (isSignedIn() && resource.data.linkedUid == request.auth.uid));
+      allow list: if isAdmin() || isStaff() || (isSignedIn() && resource.data.linkedUid == request.auth.uid);
+
+      allow create: if isValidId(txId)
+        && isVerified()
+        && isValidTransaction(incoming())
+        && incoming().id == txId
+        && incoming().createdBy == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && (
+          isStaff()
+          || (
+            incoming().linkedUid == request.auth.uid
+            && incoming().status == 'pending'
+            && incoming().returnedQty == 0
+            && incoming().damagedOnReturnQty == 0
+          )
+        );
+
+      allow update: if isValidId(txId)
+        && isStaff()
+        && isValidTransaction(incoming())
+        && incoming().id == existing().id
+        && incoming().equipmentId == existing().equipmentId
+        && incoming().studentId == existing().studentId
+        && incoming().createdBy == existing().createdBy
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin()
+          || (
+            !(existing().status in ['returned', 'rejected'])
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'status', 'returnedQty', 'damagedOnReturnQty', 'returnCondition',
+              'notes', 'approvedBy', 'updatedAt'
+            ])
+          )
+        );
+
+      allow delete: if isValidId(txId) && isAdmin();
+    }
+
+    // =============================
+    // 8. Notifications Collection
+    // =============================
+    match /notifications/{notifId} {
+      allow get: if isValidId(notifId) && (
+        isAdmin()
+        || (isStaff() && resource.data.targetRole in ['staff', 'all'])
+        || (isSignedIn() && (resource.data.targetUid == request.auth.uid || resource.data.targetRole == 'all'))
+      );
+      allow list: if isAdmin()
+        || (isStaff() && resource.data.targetRole in ['staff', 'all'])
+        || (isSignedIn() && (resource.data.targetUid == request.auth.uid || resource.data.targetRole == 'all'));
+
+      allow create: if isValidId(notifId)
+        && isVerified()
+        && isValidNotification(incoming())
+        && incoming().id == notifId
+        && incoming().read == false
+        && incoming().createdAt == request.time
+        && (
+          isStaff()
+          || (incoming().type == 'equipment_request' && incoming().targetRole == 'staff')
+        );
+
+      allow update: if isValidId(notifId)
+        && isVerified()
+        && isValidNotification(incoming())
+        && incoming().createdAt == existing().createdAt
+        && incoming().diff(existing()).affectedKeys().hasOnly(['read'])
+        && (
+          isAdmin()
+          || (isStaff() && existing().targetRole in ['staff', 'all'])
+          || existing().targetUid == request.auth.uid
+          || existing().targetRole == 'all'
+        );
+
+      allow delete: if isValidId(notifId) && isAdmin();
+    }
+
+    // =============================
+    // 9. Activity Logs (Immutable Audit)
+    // =============================
+    match /activityLogs/{logId} {
+      allow get: if isValidId(logId) && (isAdmin() || isStaff());
+      allow list: if isAdmin() || isStaff();
+
+      allow create: if isValidId(logId)
+        && isStaff()
+        && isValidActivityLog(incoming())
+        && incoming().id == logId
+        && incoming().actorUid == request.auth.uid
+        && incoming().createdAt == request.time;
+
+      allow update: if false;
+      allow delete: if isValidId(logId) && isAdmin();
+    }
+
+    // =============================
+    // 10. Settings Collection
+    // =============================
+    match /settings/{settingId} {
+      allow get: if isValidId(settingId) && isSignedIn();
+      allow list: if isAdmin();
+
+      allow create: if isValidId(settingId)
+        && isAdmin()
+        && isValidSettings(incoming())
+        && incoming().updatedAt == request.time;
+
+      allow update: if isValidId(settingId)
+        && isAdmin()
+        && isValidSettings(incoming())
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'labName', 'attendanceCutoffTime', 'defaultBorrowDays', 'maxBorrowQty',
+          'demoSeeded', 'updatedBy', 'updatedAt'
+        ]);
+
+      allow delete: if false;
+    }
+  }
+}
